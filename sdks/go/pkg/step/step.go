@@ -33,6 +33,9 @@ type Error = runstate.StepError
 // cannot encode, is never tried again. A Step that fails for good returns *Error, and
 // the handler may run a fallback or return it to fail the Run.
 //
+// An fn that calls runtime.Goexit, as testing.T.FailNow does, ends the handler too: the
+// Run fails, and the Step is not stored.
+//
 // The Step is stored under id the first time; a later Step with the same id in the same
 // Run gets a counter (charge, charge#2). The stored id, counter included, is at most 255
 // bytes of UTF-8 and has no NUL byte; Do returns an error for any other id and does not

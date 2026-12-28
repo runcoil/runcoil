@@ -3,6 +3,7 @@ package runcoil
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -202,6 +203,97 @@ func TestAPanicFailsTheRun(t *testing.T) {
 	run := f.waitRun(t)
 	assert.Equal(t, runcoilv1.ErrorKind_ERROR_KIND_PANIC, run.GetError().GetKind())
 	assert.Equal(t, "handler panicked: boom", run.GetError().GetMessage())
+}
+
+// goexitHandlers call runtime.Goexit once wait returns, one in the handler and one in a
+// Step's function.
+func goexitHandlers(wait func(ctx context.Context)) map[string]Handler {
+	goexit := func(ctx context.Context) (string, error) {
+		wait(ctx)
+		runtime.Goexit()
+
+		return "", nil
+	}
+
+	return map[string]Handler{
+		"handler": HandlerFunc(func(ctx context.Context, _ orderInput) (string, error) { return goexit(ctx) }),
+		"step": HandlerFunc(func(ctx context.Context, _ orderInput) (string, error) {
+			return step.Do(ctx, "charge", goexit)
+		}),
+	}
+}
+
+func TestAGoexitFailsTheRun(t *testing.T) {
+	for _, task := range []string{"handler", "step"} {
+		t.Run(task, func(t *testing.T) {
+			f, url := newFakeServer(t)
+			st := newFakeStream()
+			f.streams <- st
+
+			running, release := make(chan struct{}), make(chan struct{})
+			w := startWorker(t, url, goexitHandlers(func(context.Context) {
+				close(running)
+				<-release
+			}))
+
+			st.send <- assignMsg("run-1", 1, task, `{}`)
+			<-running
+
+			shutdown := make(chan error, 1)
+			go func() { shutdown <- w.Shutdown(context.Background()) }()
+			require.Eventually(t, func() bool {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+
+				return w.stopped
+			}, 5*time.Second, time.Millisecond)
+			close(release)
+
+			require.NoError(t, <-shutdown)
+
+			run := f.waitRun(t)
+			assert.Equal(t, runcoilv1.ErrorKind_ERROR_KIND_PANIC, run.GetError().GetKind())
+			assert.Equal(t, "handler called runtime.Goexit", run.GetError().GetMessage())
+			assert.Empty(t, w.slots, "the slot is free again")
+
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			assert.Empty(t, f.steps)
+			assert.Equal(t, []int{1}, f.runsAtDeregister, "Shutdown waits for the result")
+		})
+	}
+}
+
+func TestAGoexitAfterACancel(t *testing.T) {
+	for _, task := range []string{"handler", "step"} {
+		t.Run(task, func(t *testing.T) {
+			f, url := newFakeServer(t)
+			st := newFakeStream()
+			f.streams <- st
+
+			running := make(chan struct{}, 2)
+			w := startWorker(t, url, goexitHandlers(func(ctx context.Context) {
+				running <- struct{}{}
+				<-ctx.Done()
+			}))
+
+			st.send <- assignMsg("run-1", 1, task, `{}`)
+			<-running
+			st.send <- leaseLostMsg("run-1", 1)
+			f.attemptEnded(t, w, "run-1")
+
+			st.send <- assignMsg("run-2", 1, task, `{}`)
+			<-running
+			st.send <- timeoutMsg("run-2", 1)
+
+			run := f.waitRun(t)
+			assert.Equal(t, "run-2", run.GetLease().GetRunId())
+			assert.NotNil(t, run.GetCancelled(), "the answer to the cancel")
+
+			require.NoError(t, w.Shutdown(context.Background()))
+			assert.Len(t, f.sentRuns(), 1, "a lost attempt reports nothing")
+		})
+	}
 }
 
 func TestAnUnknownTaskFailsTheRun(t *testing.T) {

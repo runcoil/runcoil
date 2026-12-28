@@ -149,6 +149,14 @@ type panicError struct {
 
 func (e *panicError) Error() string { return fmt.Sprintf("handler panicked: %v", e.value) }
 
+// goexitError is what callHandler returns when the handler ended its goroutine with
+// runtime.Goexit.
+type goexitError struct {
+	stack []byte
+}
+
+func (e *goexitError) Error() string { return "handler called runtime.Goexit" }
+
 // execute runs the handler of an attempt and reports its result. It runs in its own
 // goroutine, one per attempt.
 func (w *Worker) execute(a *attempt, t *task, assign *runcoilv1.Assign) {
@@ -195,6 +203,11 @@ func (w *Worker) execute(a *attempt, t *task, assign *runcoilv1.Assign) {
 			slog.Any("panic", pe.value),
 			slog.String("stack", string(pe.stack)),
 		)
+	}
+
+	var ge *goexitError
+	if errors.As(err, &ge) {
+		a.logger.ErrorContext(a.ctx, "handler called runtime.Goexit", slog.String("stack", string(ge.stack)))
 	}
 
 	req := runResultToProto(out, err)
@@ -336,21 +349,39 @@ func (w *Worker) forget(a *attempt) {
 	}
 }
 
-// callHandler runs the handler and turns a panic into an error. The panic that ends an
-// attempt becomes errAttemptEnded.
+// callHandler runs the handler and turns a panic or a runtime.Goexit, in the handler or in
+// a Step's function, into an error. The panic that ends an attempt becomes errAttemptEnded.
+//
+// Nothing can stop a Goexit, so the handler has a goroutine of its own, and the caller
+// lives on to report the result.
 func callHandler(ctx context.Context, h Handler, input []byte) (out []byte, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			if runstate.IsAbort(r) {
-				out, err = nil, errAttemptEnded
-				return
-			}
+	done := make(chan struct{})
 
-			out, err = nil, &panicError{value: r, stack: debug.Stack()}
-		}
+	go func() {
+		defer close(done)
+
+		returned := false
+		defer func() {
+			r := recover()
+
+			switch {
+			case returned:
+			case r == nil:
+				err = &goexitError{stack: debug.Stack()}
+			case runstate.IsAbort(r):
+				err = errAttemptEnded
+			default:
+				err = &panicError{value: r, stack: debug.Stack()}
+			}
+		}()
+
+		out, err = h.call(ctx, input)
+		returned = true
 	}()
 
-	return h.call(ctx, input)
+	<-done
+
+	return out, err
 }
 
 // recordStep sends the outcome of one Step of the attempt and returns the stored record.

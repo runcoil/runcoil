@@ -29,6 +29,11 @@ func runResultToProto(out []byte, err error) *runcoilv1.CompleteRunRequest {
 		return runFailureToProto(runcoilv1.ErrorKind_ERROR_KIND_PANIC, pe.Error(), "")
 	}
 
+	var ge *goexitError
+	if errors.As(err, &ge) {
+		return runFailureToProto(runcoilv1.ErrorKind_ERROR_KIND_PANIC, ge.Error(), "")
+	}
+
 	var ee *encodeError
 	if errors.As(err, &ee) {
 		return runFailureToProto(runcoilv1.ErrorKind_ERROR_KIND_OUTPUT_NOT_ENCODABLE, ee.Error(), "")
