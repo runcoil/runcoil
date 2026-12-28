@@ -21,7 +21,7 @@ task vuln     # govulncheck
 task check    # lint, test, tidy and vuln
 ```
 
-The tests open no database. Every tool call runs with `GOWORK=off`, because
+`task test` opens no database. Every tool call runs with `GOWORK=off`, because
 `go tool -modfile` does not work in workspace mode.
 
 ## Database
@@ -84,6 +84,22 @@ dashboard shows the key once.
 ```sh
 cd sdks/go
 RUNCOIL_URL=http://localhost:7070 RUNCOIL_API_KEY=<your key> go run ./examples/hello
+```
+
+## End-to-end tests
+
+`e2e/` is its own Go module. It runs the server and its workers as real processes, kills
+them on purpose, and checks that no Run is lost or ends with the wrong result. Its worker
+is `e2e/cmd/worker`. Each test makes a database of its own in the PostgreSQL at
+`DATABASE_URL`, and keeps it when the test fails.
+
+```sh
+docker run -d --name runcoil-e2e --cpus 2 --memory 4g \
+  -e POSTGRES_PASSWORD=postgres -p 5439:5432 postgres:18-alpine
+export DATABASE_URL='postgres://postgres:postgres@localhost:5439/postgres?sslmode=disable'
+
+task e2e:test
+task e2e:test -- -v -run TestKill   # one group of tests, with their names
 ```
 
 ## Running

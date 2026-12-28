@@ -1,0 +1,24 @@
+version: '3'
+
+env:
+  GOWORK: 'off'
+
+vars:
+  TOOL: go tool -modfile=../tools/go.mod
+
+tasks:
+  test:
+    desc: Run the end-to-end tests against the PostgreSQL at DATABASE_URL
+    cmds:
+      # -mod=mod: go.mod follows the SDK and the proto of this checkout.
+      - go test -mod=mod -count=1 -parallel 4 -timeout 10m {{.CLI_ARGS}} ./...
+
+  lint:
+    desc: Run golangci-lint on the end-to-end tests
+    cmds:
+      - '{{.TOOL}} golangci-lint run ./...'
+
+  tidy:
+    desc: Fail when go.mod or go.sum is not tidy
+    cmds:
+      - go mod tidy -diff
